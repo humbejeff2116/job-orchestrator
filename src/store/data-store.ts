@@ -1,0 +1,1 @@
+// # In-memory or append-only log tracking job states
