@@ -1,8 +1,20 @@
 // # The execution code loaded inside individual threads
-const { parentPort } = require("worker_threads");
+import { parentPort } from "node:worker_threads";
+
+export type JobMessage = {
+  jobId: string;
+  taskType: string;
+  data: any;
+};
 
 // Listen for incoming jobs pushed from the Main Thread
-parentPort.on("message", (job: any) => {
+if (!parentPort) {
+  throw new Error("Worker runtime must be run inside a worker thread");
+}
+
+const workerPort = parentPort;
+
+workerPort.on("message", (job: JobMessage) => {
   const { jobId, taskType, data } = job;
 
   try {
@@ -16,14 +28,14 @@ parentPort.on("message", (job: any) => {
     }
 
     // Send back successful outcome
-    parentPort.postMessage({
+    workerPort.postMessage({
       jobId,
       status: "COMPLETED",
       result,
     });
   } catch (error: any) {
     // Send back isolated error context
-    parentPort.postMessage({
+    workerPort.postMessage({
       jobId,
       status: "FAILED",
       error: error.message,

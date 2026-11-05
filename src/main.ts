@@ -1,7 +1,7 @@
 // # App entry point (initializes store, pool, and server)
 
-const WorkerPool = require("./pool/worker-pool");
-const os = require("os");
+import WorkerPool from "./pool/worker-pool.ts";
+import os from "node:os";
 
 // Size pool dynamically based on available physical CPU capacity
 const cpuCount = os.cpus().length;
