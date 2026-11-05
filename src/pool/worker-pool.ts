@@ -5,6 +5,7 @@ import type { JobMessage } from "./worker-runtime.ts";
 
 type PooledWorker = Worker & {
   activeCallback?: ((message: any) => void) | null;
+  activeJobId?: string | null;
 };
 
 class WorkerPool {
@@ -14,14 +15,16 @@ class WorkerPool {
   queue: any[];
   isShuttingDown: boolean;
   workerScriptPath: string;
+  store: any; // Reference to the DataStore for logging job states
 
-  constructor(poolSize: number) {
+  constructor(poolSize: number, dataStore: any) {
     this.poolSize = poolSize;
-    this.workers = []; // Array of Worker instances
-    this.freeWorkers = []; // Array of currently available Worker instances
-    this.queue = []; // FIFO Queue backlog for pending jobs
-    this.isShuttingDown = false; // Flag to prevent accepting new work during a shutdown
-    this.workerScriptPath = ""; // Path to the worker script
+    this.store = dataStore; // Linked Append-Only Log Engine
+    this.workers = []; // Operational worker threads
+    this.freeWorkers = []; // Idle worker threads
+    this.queue = []; // Backlog FIFO queue for pending jobs
+    this.isShuttingDown = false;
+    this.workerScriptPath = ""; // Will be set in init()
 
     this.init();
   }
@@ -44,39 +47,45 @@ class WorkerPool {
     this.workers.push(worker);
     this.freeWorkers.push(worker);
 
-    // Wire up normal message passing loop
-    worker.on("message", (message: any) =>
+    // Core execution response listener
+    worker.on("message", (message) =>
       this.handleWorkerResponse(worker, message),
     );
 
-    // Critical Fault Tolerance: Handle unexpected thread execution crashes
+    // Critical Fault Tolerance: Uncaught exceptions inside worker isolate threads
     worker.on("error", (err: Error) => {
       console.error(
-        `[Worker Pool Error] Worker thread ${worker.threadId} crashed:`,
+        `[WorkerPool] Worker thread ${worker.threadId} encountered runtime error:`,
         err,
       );
-      // activeCallback is saved directly onto the worker object during runTask
+
+      if (worker.activeJobId) {
+        // Log the catastrophic crash to our append-only file log system
+        this.store.saveEvent(worker.activeJobId, "FAILED", {
+          error: `Thread isolate crashed: ${err.message}`,
+        });
+      }
+
       if (worker.activeCallback) {
         worker.activeCallback({
           status: "FAILED",
-          error: `Worker crashed abruptly during computation: ${err.message}`,
+          error: err.message,
         });
       }
     });
 
-    // Critical Fault Tolerance: Handle unexpected thread exits (e.g. process.exit() or OOM)
+    // Handle unexpected thread exits (e.g., process.exit() or unexpected aborts)
     worker.on("exit", (exitCode) => {
-      if (exitCode !== 0) {
-        console.error(
-          `[Worker Pool Exit] Worker thread ${worker.threadId} exited abnormally with code ${exitCode}`,
-        );
-      } else {
-        console.log(
-          `[Worker Pool Exit] Worker thread ${worker.threadId} shut down cleanly.`,
-        );
+      if (exitCode !== 0 && worker.activeJobId) {
+        // Fallback state mapping if worker exited mid-execution without clean error emit
+        const jobState = this.store.getJob(worker.activeJobId);
+        if (jobState && jobState.status !== "FAILED") {
+          this.store.saveEvent(worker.activeJobId, "FAILED", {
+            error: `Worker exited abruptly with system exit code: ${exitCode}`,
+          });
+        }
       }
 
-      // Clean up references and revive the thread pool
       this.replaceWorker(worker);
     });
 
@@ -94,17 +103,35 @@ class WorkerPool {
     }
 
     const worker = this.freeWorkers.pop()!;
-    
+
     worker.activeCallback = callback;
+    worker.activeJobId = job.jobId;
+    // Mutate state to PROCESSING and instantly stream update chunk to disk log
+    this.store.saveEvent(job.jobId, 'PROCESSING');
+    
+    // Dispatch data block over V8 message port IPC channel
     worker.postMessage(job);
   }
 
   handleWorkerResponse(worker: PooledWorker, message: any) {
     const callback = worker.activeCallback;
-    worker.activeCallback = null;
+    const jobId = worker.activeJobId;
 
+    // Disengage tracking identifiers from worker
+    worker.activeCallback = null;
+    worker.activeJobId = null;
+
+    // Stream outcome properties (COMPLETED or FAILED) directly to file layer
+    if (message.status === "COMPLETED") {
+      this.store.saveEvent(jobId, "COMPLETED", { result: message.result });
+    } else {
+      this.store.saveEvent(jobId, "FAILED", { error: message.error });
+    }
+
+    // Alert the orchestrator initiator
     if (callback) callback(message);
 
+    // Reclamation
     this.freeWorkers.push(worker);
 
     this.processQueue();
@@ -144,16 +171,14 @@ class WorkerPool {
     console.log("\n[Shutdown] Initializing graceful termination sequence...");
     this.isShuttingDown = true;
 
-    // Clear out any backlogged jobs that never started
     while (this.queue.length > 0) {
-      const { callback } = this.queue.shift();
-      callback({
-        status: "FAILED",
-        error: "Server shutting down. Job cancelled.",
+      const { job, callback } = this.queue.shift();
+      this.store.saveEvent(job.jobId, "FAILED", {
+        error: "Job canceled due to engine termination.",
       });
+      callback({ status: "FAILED", error: "Server shutting down." });
     }
 
-    // Terminate all underlying V8 isolate instances concurrently
     const terminationPromises = this.workers.map((worker) =>
       worker.terminate(),
     );
