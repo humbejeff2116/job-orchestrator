@@ -1,3 +1,6 @@
 
 # job log file for the job orchestrator engine
 jobs.log
+
+# environment variable files
+.env

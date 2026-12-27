@@ -31,6 +31,7 @@ class WorkerPool {
 
   init() {
     this.workerScriptPath = path.join(import.meta.dirname, "worker-runtime.ts");
+    
     for (let i = 0; i < this.poolSize; i++) {
       this.createNewWorker();
     }

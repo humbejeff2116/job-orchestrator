@@ -21,10 +21,19 @@ workerPort.on("message", (job: JobMessage) => {
     let result;
 
     // Simulate your CPU-intensive computation
-    if (taskType === "COMPUTE_HASH") {
-      result = simulateHeavyComputation(data.complexity);
-    } else {
-      throw new Error(`Unknown task type: ${taskType}`);
+    // if (taskType === "COMPUTE_HASH") {
+    //   result = simulateHeavyComputation(data.complexity);
+    // } else {
+    //   throw new Error(`Unknown task type: ${taskType}`);
+    // }
+
+    switch (taskType) {
+      case "COMPUTE_HASH":
+        result = simulateHeavyComputation(data.complexity);
+        break;
+
+      default:
+        throw new Error(`Unknown task type: ${taskType}`);
     }
 
     // Send back successful outcome
